@@ -100,6 +100,15 @@ require_attach_root() {
   require_worktree_root "$dir"
 }
 
+# workspace_parent_hint <root>: prints a hint naming the workspace when <root>
+# is a repository inside a workspace-mode attachment; prints nothing otherwise.
+workspace_parent_hint() {
+  local parent
+
+  parent=$(workspace_marker_root "$(dirname "$1")") || return 0
+  printf ' (this repository is inside the workspace %s; run the command from there)' "$parent"
+}
+
 # has_child_repositories <root>: succeeds when an immediate child of <root>
 # that is a directory, not a symlink, holds a .git directory or file.
 # initialize.sh repeats these rules; keep them in step.

@@ -8,7 +8,8 @@ devcontainer_usage() {
 usage: adhd devcontainer <up|stop> [dir]
        adhd devcontainer --help
 
-Start or stop project-adhd's Dev Container for a Git worktree root.
+Start or stop project-adhd's Dev Container for a Git worktree root or a
+workspace root.
 EOF
 }
 
@@ -61,11 +62,11 @@ cmd_devcontainer() {
     dir=$2
   fi
 
-  root=$(require_worktree_root "$dir")
+  root=$(require_attach_root "$dir")
   refuse_symlinks "$root"
   config="$root/$ADHD_RUNTIME_REL/devcontainer.json"
   [[ -f "$config" && -r "$config" ]] ||
-    die "no project-adhd Dev Container configuration in $root; run adhd attach $root first"
+    die "no project-adhd Dev Container configuration in $root$(workspace_parent_hint "$root"); run adhd attach $root first"
   command -v docker >/dev/null 2>&1 ||
     die 'docker is required on the host for adhd devcontainer'
 

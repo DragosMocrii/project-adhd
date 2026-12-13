@@ -20,11 +20,16 @@ type Fixture = { checkout: string; root: string; stubBin: string; log: string; s
 
 // Stubs log one line per call to <log>. docker ps prints the ids in
 // $DOCKER_PS_IDS; the herdr stub exercises the wrappers it finds on PATH.
-async function makeFixture(parent: string): Promise<Fixture> {
+async function makeFixture(parent: string, workspace = false): Promise<Fixture> {
   const { checkout } = await makeInstallation(parent);
   const root = join(parent, "project");
-  await makeRepo(root);
+  if (workspace) {
+    await makeRepo(join(root, "frontend"));
+  } else {
+    await makeRepo(root);
+  }
   await mkdir(join(root, RUNTIME), { recursive: true });
+  if (workspace) await writeFile(join(root, RUNTIME, ".adhd"), "mode=workspace\n");
   await writeFile(
     join(root, RUNTIME, ".env"),
     `PROJECT_STATE_PREFIX=my-project-1234abcd\nCOMPOSE_INSTANCE=${INSTANCE}\n` +
@@ -276,5 +281,17 @@ test("herdr rejects stray arguments before --", async () => {
 
     expect(result.exitCode).not.toBe(0);
     expect(result.stderr).toContain("usage: adhd herdr [dir] [-- <herdr arguments>]");
+  });
+});
+
+test("herdr accepts a workspace root that is not a Git repository", async () => {
+  await withTemporaryParent(async (parent) => {
+    const fixture = await makeFixture(parent, true);
+
+    const result = await adhdHerdr(fixture, [], "c0ffee\n");
+
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(await calls(fixture, "herdr")).toEqual([`herdr [--remote] [${TARGET}]`]);
   });
 });

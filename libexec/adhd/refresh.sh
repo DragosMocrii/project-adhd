@@ -8,8 +8,8 @@ refresh_usage() {
   cat <<'EOF'
 usage: adhd refresh [dir] [--dry-run] [--force] [--porcelain]
 
-Brings <dir>/.devcontainer/project-adhd/ (default: the current directory) up
-to the installed project-adhd version. Run adhd update first to get a newer one.
+Brings <dir>/.devcontainer/project-adhd/ (default: the current directory; a
+Git worktree root or a workspace root) up to the installed project-adhd version. Run adhd update first to get a newer one.
 Files you edited are three-way merged with the new version; on a conflict your
 file is kept and the merge, with conflict markers, is written to <file>.adhd-new.
 
@@ -61,12 +61,12 @@ cmd_refresh() {
     esac
   done
 
-  root=$(require_worktree_root "$target")
+  root=$(require_attach_root "$target")
   runtime="$root/$ADHD_RUNTIME_REL"
   marker="$runtime/.adhd"
   refuse_symlinks "$root"
   if [[ ! -e "$runtime" ]]; then
-    die "project-adhd is not attached to $root; run: adhd attach $target"
+    die "project-adhd is not attached to $root$(workspace_parent_hint "$root"); run: adhd attach $target"
   fi
   [[ -f "$marker" ]] ||
     die "$ADHD_RUNTIME_REL in $root was not created by adhd; refusing to refresh it"
@@ -84,6 +84,9 @@ cmd_refresh() {
       if [[ -n "$changes" ]] && (( force == 0 && dry_run == 0 )); then
         die "$ADHD_RUNTIME_REL has uncommitted changes; commit or stash them so the refresh is a reviewable diff, or rerun with --force"
       fi
+      ;;
+    workspace)
+      # No repository at the root to check; --force has nothing to override.
       ;;
     *)
       die "unknown attach mode in marker: $mode"

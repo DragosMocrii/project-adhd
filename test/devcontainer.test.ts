@@ -23,13 +23,17 @@ type Fixture = {
   config: string;
 };
 
-async function makeFixture(parent: string, attach = true): Promise<Fixture> {
+async function makeFixture(parent: string, attach = true, workspace = false): Promise<Fixture> {
   const { checkout } = await makeInstallation(parent);
   const root = join(parent, "project with spaces");
-  await makeRepo(root);
+  if (workspace) {
+    await makeRepo(join(root, "frontend"));
+  } else {
+    await makeRepo(root);
+  }
   if (attach) {
     const attached = await run(
-      [hostBash, join(checkout, "bin/adhd"), "attach", root, "--agents", "codex"],
+      [hostBash, join(checkout, "bin/adhd"), "attach", root, "--agents", "codex", ...(workspace ? ["--workspace"] : [])],
       parent,
     );
     if (attached.exitCode !== 0) throw new Error(`${attached.stdout}${attached.stderr}`);
@@ -394,5 +398,21 @@ test("tracked Dev Container config works without an adhd marker", async () => {
 
     expect(started.exitCode).toBe(0);
     expect(started.stdout).toContain("Dev Container is running");
+  });
+});
+
+test("up and stop accept a workspace root that is not a Git repository", async () => {
+  await withTemporaryParent(async (parent) => {
+    const fixture = await makeFixture(parent, true, true);
+    expect(existsSync(join(fixture.root, ".git"))).toBe(false);
+
+    const started = await invoke(fixture, "up");
+    expect(started.exitCode).toBe(0);
+    expect(started.stdout).toContain("Dev Container is running");
+    expect(await containerState(fixture)).toBe(`container-1|${fixture.root}|${fixture.config}|workspace|adhd-test-project|true`);
+
+    const stopped = await invoke(fixture, "stop");
+    expect(stopped.exitCode).toBe(0);
+    expect(stopped.stdout).toContain("Dev Container is stopped");
   });
 });

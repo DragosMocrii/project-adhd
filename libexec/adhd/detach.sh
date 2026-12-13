@@ -8,7 +8,9 @@ detach_usage() {
 usage: adhd detach [dir]
 
 Removes .devcontainer/project-adhd/ and its ignore rules from <dir> (default:
-the current directory). Docker volumes are kept.
+the current directory), a Git worktree root or a workspace root. Docker volumes
+are kept. In a workspace nothing outside .devcontainer/project-adhd/ is
+touched: child repositories and their files stay as they are.
 EOF
 }
 
@@ -33,7 +35,7 @@ other_worktree_attached() {
 }
 
 cmd_detach() {
-  local target=. root runtime marker mode prefix
+  local target=. root runtime marker mode prefix removed_hook=''
 
   while (( $# > 0 )); do
     case "$1" in
@@ -52,14 +54,17 @@ cmd_detach() {
     esac
   done
 
-  root=$(require_worktree_root "$target")
+  root=$(require_attach_root "$target")
   runtime="$root/$ADHD_RUNTIME_REL"
   marker="$runtime/.adhd"
   refuse_symlinks "$root"
-  [[ -d "$runtime" ]] || die "nothing to detach: $ADHD_RUNTIME_REL does not exist in $root"
+  [[ -d "$runtime" ]] || die "nothing to detach: $ADHD_RUNTIME_REL does not exist in $root$(workspace_parent_hint "$root")"
   [[ -f "$marker" ]] || die "$ADHD_RUNTIME_REL in $root was not created by adhd; refusing to remove it"
   mode=$(marker_get "$marker" mode) || die "unreadable marker: $marker"
   prefix=$(marker_get "$runtime/.env" PROJECT_STATE_PREFIX 2>/dev/null) || prefix=
+  if [[ -f "$runtime/post-create.local.sh" ]]; then
+    removed_hook=', post-create.local.sh'
+  fi
 
   rm -rf -- "$runtime"
   rmdir "$root/.devcontainer" 2>/dev/null || true
@@ -72,12 +77,15 @@ cmd_detach() {
     tracked)
       remove_block "$root/.gitignore"
       ;;
+    workspace)
+      # Nothing outside the runtime folder belongs to adhd in a workspace.
+      ;;
     *)
       die "unknown attach mode in marker: $mode"
       ;;
   esac
 
-  note "Detached project-adhd from $root (removed $ADHD_RUNTIME_REL/, including devcontainer.env and any local edits)"
+  note "Detached project-adhd from $root (removed $ADHD_RUNTIME_REL/, including devcontainer.env$removed_hook and any local edits)"
   if [[ -n "$prefix" ]]; then
     printf "Docker volumes were kept. List this repository's with: docker volume ls --filter name=%s\n" "$prefix"
   else

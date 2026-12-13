@@ -1255,3 +1255,65 @@ test("attach --workspace refuses to convert a single repository with no child re
     expect(await readFile(join(root, RUNTIME, ".adhd"), "utf8")).toStartWith("mode=untracked\n");
   });
 });
+
+async function attachedWorkspace(parent: string): Promise<{ checkout: string; root: string }> {
+  const { checkout } = await makeInstallation(parent);
+  const root = await makeWorkspace(parent, "my work space", ["frontend", "backend"]);
+  const result = await adhd(checkout, ["attach", root, "--workspace", "--agents", "claude"], parent);
+  if (result.exitCode !== 0) throw new Error(result.stderr);
+  return { checkout, root };
+}
+
+test("detach on a workspace removes only the runtime and keeps child repositories intact", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { checkout, root } = await attachedWorkspace(parent);
+    await writeFile(join(root, "frontend", "wip.txt"), "wip\n");
+    await writeFile(join(root, "backend", "seed.txt"), "changed\n");
+    await checked(["git", "add", "seed.txt"], join(root, "backend"));
+    await writeFile(join(root, "AGENTS.md"), "shared\n");
+    await writeFile(join(root, RUNTIME, "post-create.local.sh"), "echo custom\n");
+    const before = [await status(join(root, "frontend")), await status(join(root, "backend"))];
+
+    const result = await adhd(checkout, ["detach"], root);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("post-create.local.sh");
+    expect(existsSync(join(root, ".devcontainer"))).toBe(false);
+    expect(await readFile(join(root, "frontend", "wip.txt"), "utf8")).toBe("wip\n");
+    expect(await readFile(join(root, "AGENTS.md"), "utf8")).toBe("shared\n");
+    expect(existsSync(join(root, "frontend", ".git"))).toBe(true);
+    expect(existsSync(join(root, "backend", ".git"))).toBe(true);
+    expect([await status(join(root, "frontend")), await status(join(root, "backend"))]).toEqual(before);
+  });
+});
+
+test("refresh and --dry-run work on a workspace without a flag", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { checkout, root } = await attachedWorkspace(parent);
+    const marker = await readFile(join(root, RUNTIME, ".adhd"), "utf8");
+
+    const dry = await adhd(checkout, ["refresh", "--dry-run"], root);
+    expect(dry.exitCode).toBe(0);
+    expect(dry.stdout).toContain("nothing to change");
+    expect(await readFile(join(root, RUNTIME, ".adhd"), "utf8")).toBe(marker);
+
+    await commitFiles(checkout, { [`${RUNTIME}/verify.sh`]: "#!/usr/bin/env bash\necho new\n" }, "fix: new verify");
+    const refreshed = await adhd(checkout, ["refresh"], root);
+    expect(refreshed.exitCode).toBe(0);
+    expect(refreshed.stdout).toContain("updated");
+    expect(refreshed.stdout).not.toContain("git -C");
+    expect(await readFile(join(root, RUNTIME, "verify.sh"), "utf8")).toBe("#!/usr/bin/env bash\necho new\n");
+    expect(await readFile(join(root, RUNTIME, ".adhd"), "utf8")).toStartWith("mode=workspace\n");
+  });
+});
+
+test("refresh from inside a workspace child names the workspace root", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { checkout, root } = await attachedWorkspace(parent);
+
+    const result = await adhd(checkout, ["refresh"], join(root, "frontend"));
+
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain(`inside the workspace ${root}`);
+  });
+});
