@@ -32,6 +32,13 @@ runtime it attaches to other Git repositories.
   (`post-create.sh`, `verify.sh`) may use bash 4+.
 - A new runtime file must be added to `ADHD_RUNTIME_FILES` in
   `libexec/adhd/common.sh`; a contract test fails otherwise.
+  `post-create.local.sh` is user-owned and must never be added there.
+- Attach modes, recorded as `mode=` in the runtime's `.adhd` marker, are
+  `untracked`, `tracked`, and `workspace`. A workspace root need not be a Git
+  repository: host commands resolve it with `require_attach_root`, never
+  `require_worktree_root` alone, and `initialize.sh` fills Git identity per
+  immediate child repository. Its child discovery must match
+  `has_child_repositories` in `common.sh`.
 - No `jq`. JSON is parsed by the Bun modules under
   `.devcontainer/project-adhd/lib/`.
 - Plugin detection lives only in those modules; do not add inline `bun -e`

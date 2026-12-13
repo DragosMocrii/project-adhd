@@ -20,7 +20,8 @@ volumes shared by every repository you attach it to.
 - [Herdr](https://herdr.dev), with sound notifications on your host by running
   its client locally — see [Herdr on the host](#herdr-on-the-host).
 - The Superpowers plugin and the Archify skill installed for supported agents.
-- One container per repository (and per worktree); several can run at once.
+- One container per repository (and per worktree), or one for a whole
+  workspace of independent repositories; several can run at once.
 - Nothing committed to the repository you attach to.
 
 ## Install
@@ -95,6 +96,127 @@ stays clean.
 `adhd attach .` inside each new worktree. Each worktree gets its own
 container.
 
+## Attach to a workspace of repositories
+
+When one product is split across independent repositories, attach their common
+parent folder instead: one container serves all of them, and agents work
+across them from the parent. The parent does not need to be a Git repository.
+
+```text
+~/projects/example/
+├── .devcontainer/project-adhd/   written by adhd
+├── AGENTS.md                     optional, yours: shared instructions
+├── frontend/                     its own Git repository
+│   └── .git/
+└── backend/                      its own Git repository
+    └── .git/
+```
+
+```bash
+cd ~/projects/example
+git clone <frontend-repository> frontend
+git clone <backend-repository> backend
+adhd attach . --workspace --agents claude,codex,omp
+adhd devcontainer up .            # or open the folder in VS Code and Reopen in Container
+```
+
+The whole folder is mounted at `/workspaces/example`, where agents, terminals,
+and Herdr start. Use a single repository attach (no `--workspace`) when the
+folder is one repository; nothing about that mode changes.
+
+**Git.** adhd never runs `git init`, creates a wrapper repository or
+submodules, or changes a child's history, branches, or remotes. Each
+repository keeps its own Git operations: run them inside the repository, not
+at the workspace root. On every container start, `initialize.sh` looks at the
+immediate children of the workspace that contain a `.git` directory or file
+(a linked worktree), skipping symlinks, and fills each one's missing
+`user.name` and `user.email` from that repository's effective host
+configuration, conditional includes included. Existing repository values are
+kept. A repository whose identity cannot be read gets a warning naming it;
+the others are still set up. Repositories added or removed later are picked
+up at the next container start.
+
+**VS Code** lists each child repository in Source Control on its own; its
+default `git.autoRepositoryDetection` scans one folder level deep.
+
+**Agent instructions.** Keep shared instructions in the workspace root
+(`AGENTS.md`, `CLAUDE.md`, or your agent's equivalent) and repository-specific
+ones in each repository. adhd never creates or edits these files. Agents
+started at the workspace root read the root file; some, such as Codex, look
+for instructions only up to a Git root, so let the root file point to each
+repository's own instructions.
+
+**Lifecycle.** `--workspace` is recorded in `.devcontainer/project-adhd/.adhd`,
+so `adhd refresh`, `refresh --dry-run`, `detach`, `devcontainer up|stop`,
+`herdr`, and rerunning `attach` find the workspace without the flag. Run them
+from the workspace root; run from inside a child repository, they name the
+workspace to use instead. The volume prefix is kept in
+`.devcontainer/project-adhd/.env`, so the container and volumes stay the same
+across refreshes, rebuilds, and repositories coming and going. `adhd detach`
+removes only `.devcontainer/project-adhd/` (and an empty `.devcontainer/`);
+child repositories, their `.git`, uncommitted changes, and your other files
+are never touched.
+
+**Customizing.** Project-specific needs belong in the workspace, not in adhd:
+
+- Edit `.devcontainer/project-adhd/devcontainer.json` for Dev Container
+  Features, `forwardPorts`, and `containerEnv` (for example
+  `ghcr.io/devcontainers/features/node:1` with `"version": "24"`, or
+  `ghcr.io/devcontainers/features/docker-in-docker:1` for Docker and Compose
+  v2 inside the container). `refresh` three-way merges these edits with new
+  versions; see [Updating and customizing](#updating-and-customizing).
+- Put setup commands in `.devcontainer/project-adhd/post-create.local.sh`
+  (for example installing the PostgreSQL 17 client tools). `post-create.sh`
+  runs it at the end of setup, from the workspace folder, and fails if it
+  fails. adhd never ships, merges, or removes this file, so it survives
+  every refresh. It works in every attach mode; in `--track` mode it is
+  committed with the runtime.
+
+### Migrating to a workspace
+
+Converting keeps `.devcontainer/project-adhd/.env` and `devcontainer.env`, so
+the container identity and volumes stay the same. Nothing is deleted for you.
+
+- **A parent with a local-only wrapper Git repository, already attached:**
+  `adhd update`, then `adhd attach . --workspace` at the parent, then rebuild
+  or reopen the container. The wrapper's `.git`, its `.gitignore`, and the
+  ignore block adhd once added (`# >>> project-adhd` … `# <<< project-adhd` in
+  `.git/info/exclude` or `.gitignore`) are left alone; once nothing else uses
+  the wrapper, removing its `.git` is your decision, and deleting the block by
+  hand is safe. Without its `.env` (for example after a detach), the workspace
+  falls back to the prefix the wrapper repository recorded, as long as its
+  `.git` still exists.
+- **Several repositories attached one by one:** `adhd attach <parent>
+  --workspace` and open the parent. Shared agent volumes (logins, plugins)
+  carry over; this workspace's own volumes (VS Code extensions, RTK data)
+  start empty. Detach the children when you no longer use their containers;
+  their volumes are kept.
+- **A customized runtime at the parent:** converting re-syncs the runtime
+  with the usual merge (`.adhd-new` on a conflict). Move custom setup
+  commands into `post-create.local.sh`.
+
+`--workspace` refuses to convert a repository that has no child repositories;
+it is for a folder of repositories. Converting back to a single-repository
+attach takes `adhd detach` and a new `adhd attach`.
+
+### Workspace limitations
+
+- Only immediate children get their identity filled; deeper nested
+  repositories work in the container but are not configured.
+- A linked worktree, or any `.git` file, whose Git directory is outside the
+  workspace or recorded as an absolute host path does not work inside the
+  container, as with single-repository worktrees. Keep such worktrees inside
+  the workspace and use Git's relative worktree paths
+  (`git config worktree.useRelativePaths true`, Git 2.48 or newer).
+- A repository cloned inside the running container gets its identity at the
+  next container start; set it by hand meanwhile.
+- `adhd detach` removes `.env` and `post-create.local.sh`. Reattaching at the
+  same path recomputes the same prefix, except for a migrated workspace whose
+  wrapper `.git` is also gone; that one gets new workspace volumes (shared
+  agent volumes are unaffected).
+- Moving the workspace folder gives it a new container, as with a moved
+  repository.
+
 ## Start without VS Code
 
 Install the Dev Container CLI on the host:
@@ -103,8 +225,8 @@ Install the Dev Container CLI on the host:
 npm install -g @devcontainers/cli
 ```
 
-From an attached Git worktree root, start or stop the same workspace container
-that VS Code would use:
+From an attached Git worktree root or workspace root, start or stop the same
+container that VS Code would use:
 
 ```bash
 adhd devcontainer up       # starts or resumes the Dev Container
@@ -292,7 +414,7 @@ adhd detach [dir]
 
 Removes `.devcontainer/project-adhd/` (including its `devcontainer.env`) and
 the ignore block. Docker volumes are kept; the command prints how to list
-them.
+them. In a workspace, only `.devcontainer/project-adhd/` is removed.
 
 ## Docker from inside the Dev Container
 
@@ -317,6 +439,11 @@ See [SECURITY.md](SECURITY.md) before using this with code you do not trust.
 Yes. That was one of the project's main goals. Run `adhd attach` with the
 path to your existing clone, for example `adhd attach ~/src/my-project`.
 See [Attach to a repository](#attach-to-a-repository) for details.
+
+### Can one container serve several repositories?
+
+Yes. Put them in one parent folder and run `adhd attach . --workspace` there.
+See [Attach to a workspace of repositories](#attach-to-a-workspace-of-repositories).
 
 ### Can I quickly scaffold a new repository?
 
