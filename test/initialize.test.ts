@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { checked, CommandResult, hostBash, prepareRepository, run, withTemporaryParent } from "./helpers";
+import { checked, CommandResult, hostBash, initializerPath, makeRepo, prepareRepository, run, withTemporaryParent } from "./helpers";
 
 async function runIdentity(command: string[], cwd: string, env: Record<string, string>): Promise<CommandResult> {
   return run(
@@ -553,5 +553,214 @@ test("warns, without failing, when an upstream COMPOSE_PROJECT_NAME may override
     const fromEnvironment = await run([hostBash, initializer, root], root, { COMPOSE_PROJECT_NAME: "upstream" });
     expect(fromEnvironment.exitCode).toBe(0);
     expect(fromEnvironment.stderr).toContain("COMPOSE_PROJECT_NAME is set (in the environment)");
+  });
+});
+
+// Workspace mode: a plain directory of independent repositories.
+
+function sha8(value: string): string {
+  return createHash("sha256").update(value).digest("hex").slice(0, 8);
+}
+
+const WORKSPACE_RUNTIME = join(".devcontainer", "project-adhd");
+
+// A workspace root with the initializer and a workspace marker, and child
+// repositories with no local identity.
+async function prepareWorkspace(root: string, children: string[], env: Record<string, string>): Promise<void> {
+  await mkdir(join(root, WORKSPACE_RUNTIME), { recursive: true });
+  await copyFile(initializerPath, join(root, WORKSPACE_RUNTIME, "initialize.sh"));
+  await writeFile(join(root, WORKSPACE_RUNTIME, ".adhd"), "mode=workspace\n");
+  for (const child of children) {
+    await makeRepo(join(root, child));
+    await removeFixtureIdentity(join(root, child), env);
+  }
+}
+
+async function workspaceFixture(parent: string, name: string, children: string[]) {
+  const root = join(parent, name);
+  const home = join(parent, "host-home");
+  const globalConfig = join(parent, "host.gitconfig");
+  await mkdir(home, { recursive: true });
+  await writeFile(globalConfig, "[user]\n\tname = Global Host\n\temail = global@example.invalid\n");
+  const env = identityEnvironment(home, globalConfig);
+  await prepareWorkspace(root, children, env);
+  return { root, env, globalConfig };
+}
+
+async function localIdentity(repo: string, env: Record<string, string>): Promise<string> {
+  const name = await runIdentity(["git", "-C", repo, "config", "--local", "--get", "user.name"], repo, env);
+  const email = await runIdentity(["git", "-C", repo, "config", "--local", "--get", "user.email"], repo, env);
+  return `${name.stdout.trim()} <${email.stdout.trim()}>`;
+}
+
+async function readWorkspaceEnv(root: string): Promise<string> {
+  return readFile(join(root, WORKSPACE_RUNTIME, ".env"), "utf8");
+}
+
+test("workspace: prefix is slug plus hash of the canonical root and stable across membership changes", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { root, env } = await workspaceFixture(parent, "Watt A Pick", ["a", "b"]);
+
+    const first = await initializeWithIdentity(root, env);
+    expect(first.exitCode, first.stderr).toBe(0);
+    const prefix = `watt-a-pick-${sha8(root)}`;
+    expect(await readWorkspaceEnv(root)).toBe(
+      `PROJECT_STATE_PREFIX=${prefix}\nCOMPOSE_INSTANCE=${prefix}-${sha8(root)}\n` +
+        "AGENT_STATE_PREFIX=project-adhd-shared\nWORKSPACE_NAME=Watt A Pick\n",
+    );
+    const state = await readWorkspaceEnv(root);
+
+    await makeRepo(join(root, "c"));
+    await rm(join(root, "b"), { recursive: true, force: true });
+    const again = await initializeWithIdentity(root, env);
+    expect(again.exitCode, again.stderr).toBe(0);
+    expect(await readWorkspaceEnv(root)).toBe(state);
+  });
+});
+
+test("workspace: an empty non-Git workspace initializes", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { root, env } = await workspaceFixture(parent, "empty", []);
+
+    const result = await initializeWithIdentity(root, env);
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(await readWorkspaceEnv(root)).toContain(`PROJECT_STATE_PREFIX=empty-${sha8(root)}\n`);
+  });
+});
+
+test("workspace: reuses the prefix and Compose instance recorded in .env", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { root, env } = await workspaceFixture(parent, "wrapper", ["a"]);
+    const recorded =
+      `PROJECT_STATE_PREFIX=wrapper-0123abcd\nCOMPOSE_INSTANCE=wrapper-0123abcd-${sha8(root)}\n` +
+      "AGENT_STATE_PREFIX=project-adhd-shared\nWORKSPACE_NAME=wrapper\n";
+    await writeFile(join(root, WORKSPACE_RUNTIME, ".env"), recorded);
+
+    const result = await initializeWithIdentity(root, env);
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(await readWorkspaceEnv(root)).toBe(recorded);
+  });
+});
+
+test("workspace: reuses a wrapper repository's canonical prefix when .env is missing, without rewriting it", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { root, env } = await workspaceFixture(parent, "wrapper", ["a"]);
+    await checked(["git", "init", "-q", "--initial-branch=main"], root);
+    const canonical = join(root, ".git", ".agentic-bun-devcontainer-prefix");
+    await writeFile(canonical, "PROJECT_STATE_PREFIX=wrapper-0123abcd\n");
+
+    const result = await initializeWithIdentity(root, env);
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(await readWorkspaceEnv(root)).toStartWith("PROJECT_STATE_PREFIX=wrapper-0123abcd\n");
+    expect(await readFile(canonical, "utf8")).toBe("PROJECT_STATE_PREFIX=wrapper-0123abcd\n");
+    const rootName = await runIdentity(["git", "-C", root, "config", "--local", "--get", "user.name"], root, env);
+    expect(rootName.exitCode).toBe(1);
+  });
+});
+
+test("workspace: fills missing identity per repository from each one's effective host config", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { root, env, globalConfig } = await workspaceFixture(parent, "product", ["a", "b"]);
+    const work = join(parent, "work.gitconfig");
+    await writeFile(work, "[user]\n\tname = Work Host\n\temail = work@example.invalid\n");
+    await writeFile(
+      globalConfig,
+      `[user]\n\tname = Global Host\n\temail = global@example.invalid\n[includeIf "gitdir:${root}/b/"]\n\tpath = ${work}\n`,
+    );
+
+    const result = await initializeWithIdentity(root, env);
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(await localIdentity(join(root, "a"), env)).toBe("Global Host <global@example.invalid>");
+    expect(await localIdentity(join(root, "b"), env)).toBe("Work Host <work@example.invalid>");
+    expect((await runIdentity(["test", "-e", join(root, ".git")], root, env)).exitCode).toBe(1);
+  });
+});
+
+test("workspace: preserves existing repository-local identity", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { root, env } = await workspaceFixture(parent, "product", ["a"]);
+    await checkedIdentity(["git", "-C", join(root, "a"), "config", "--local", "user.email", "keep@example.invalid"], root, env);
+
+    const result = await initializeWithIdentity(root, env);
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(await localIdentity(join(root, "a"), env)).toBe("Global Host <keep@example.invalid>");
+  });
+});
+
+test("workspace: a broken child warns and does not stop the others", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { root, env } = await workspaceFixture(parent, "product", ["ok"]);
+    await mkdir(join(root, "broken"));
+    await writeFile(join(root, "broken", ".git"), "gitdir: /nonexistent/gitdir\n");
+
+    const result = await initializeWithIdentity(root, env);
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stderr).toContain("initialize.sh: warning: skipped Git identity for broken");
+    expect(await localIdentity(join(root, "ok"), env)).toBe("Global Host <global@example.invalid>");
+  });
+});
+
+test("workspace: names the repository when host identity is missing", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { root, env, globalConfig } = await workspaceFixture(parent, "product", ["frontend"]);
+    await writeFile(globalConfig, "");
+
+    const result = await initializeWithIdentity(root, env);
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stderr).toContain("user.name is unset or empty for frontend");
+  });
+});
+
+test("workspace: ignores symlinked children and nested repositories", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { root, env } = await workspaceFixture(parent, "product", []);
+    const outside = join(parent, "outside");
+    await makeRepo(outside);
+    await removeFixtureIdentity(outside, env);
+    await symlink(outside, join(root, "link"));
+    await makeRepo(join(root, "group", "inner"));
+    await removeFixtureIdentity(join(root, "group", "inner"), env);
+
+    const result = await initializeWithIdentity(root, env);
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(await localIdentity(outside, env)).toBe(" <>");
+    expect(await localIdentity(join(root, "group", "inner"), env)).toBe(" <>");
+  });
+});
+
+test("workspace: a linked worktree inside the workspace gets identity", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { root, env } = await workspaceFixture(parent, "product", ["app"]);
+    await checked(["git", "-C", join(root, "app"), "worktree", "add", "-q", join(root, "app-feature")], root);
+
+    const result = await initializeWithIdentity(root, env);
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    const name = await runIdentity(["git", "-C", join(root, "app-feature"), "config", "--get", "user.name"], root, env);
+    expect(name.stdout.trim()).toBe("Global Host");
+  });
+});
+
+test("workspace: rerunning is idempotent", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { root, env } = await workspaceFixture(parent, "product", ["a", "b"]);
+    expect((await initializeWithIdentity(root, env)).exitCode).toBe(0);
+    const state = await readWorkspaceEnv(root);
+    const configs = await Promise.all(["a", "b"].map((c) => readFile(join(root, c, ".git", "config"), "utf8")));
+
+    const again = await initializeWithIdentity(root, env);
+
+    expect(again.exitCode, again.stderr).toBe(0);
+    expect(again.stderr).toBe("");
+    expect(await readWorkspaceEnv(root)).toBe(state);
+    expect(await Promise.all(["a", "b"].map((c) => readFile(join(root, c, ".git", "config"), "utf8")))).toEqual(configs);
   });
 });

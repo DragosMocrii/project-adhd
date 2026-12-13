@@ -69,41 +69,89 @@ if ! workspace_root=$(canonical_directory "$workspace_root"); then
   die "unable to resolve workspace root: $workspace_root"
 fi
 
-if ! repo_root_reported=$(git -C "$workspace_root" rev-parse --show-toplevel 2>/dev/null); then
-  die "workspace root is not a Git repository: $workspace_root"
-fi
-if ! repo_root=$(canonical_directory "$repo_root_reported"); then
-  die "unable to resolve Git repository root: $repo_root_reported"
-fi
-
 if ! devcontainer_dir=$(canonical_directory "$(dirname "${BASH_SOURCE[0]}")"); then
   die 'unable to resolve the initializer directory'
 fi
-case "$devcontainer_dir/" in
-  "$repo_root"/*) ;;
-  *) die "initializer is not inside the repository $repo_root: $devcontainer_dir" ;;
-esac
 
-if ! git_common_dir_reported=$(git -C "$workspace_root" rev-parse --git-common-dir 2>/dev/null); then
-  die "unable to resolve Git common directory: $workspace_root"
+# attach_mode: the mode adhd recorded in its marker; empty when there is none
+# (this repository's own runtime, or a tracked runtime committed without one).
+attach_mode=
+if [[ -f "$devcontainer_dir/.adhd" ]]; then
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+      mode=*)
+        attach_mode=${line#mode=}
+        break
+        ;;
+    esac
+  done < "$devcontainer_dir/.adhd"
 fi
-if [[ "$git_common_dir_reported" == /* ]]; then
-  git_common_dir_candidate=$git_common_dir_reported
+
+# git_common_directory <root>: prints the canonical Git common directory.
+git_common_directory() {
+  local root=$1 reported candidate
+
+  reported=$(git -C "$root" rev-parse --git-common-dir 2>/dev/null) || return 1
+  if [[ "$reported" == /* ]]; then
+    candidate=$reported
+  else
+    candidate=$root/$reported
+  fi
+  canonical_directory "$candidate"
+}
+
+# A workspace is a plain folder of repositories: it needs no Git at its root.
+# Its identity is its own canonical path; a repository that happens to sit at
+# the root (a wrapper being migrated) only lends its recorded prefix.
+git_common_dir=
+root_canonical_state=
+if [[ "$attach_mode" == workspace ]]; then
+  case "$devcontainer_dir/" in
+    "$workspace_root"/*) ;;
+    *) die "initializer is not inside the workspace $workspace_root: $devcontainer_dir" ;;
+  esac
+  project_root=$workspace_root
+  identity_source=$workspace_root
+  if root_top=$(git -C "$workspace_root" rev-parse --show-toplevel 2>/dev/null) &&
+    root_top=$(canonical_directory "$root_top") && [[ "$root_top" == "$workspace_root" ]] &&
+    root_common=$(git_common_directory "$workspace_root"); then
+    root_canonical_state=$root_common/.agentic-bun-devcontainer-prefix
+  fi
 else
-  git_common_dir_candidate=$workspace_root/$git_common_dir_reported
-fi
-if ! git_common_dir=$(canonical_directory "$git_common_dir_candidate"); then
-  die "unable to resolve Git common directory: $git_common_dir_candidate"
-fi
+  if ! repo_root_reported=$(git -C "$workspace_root" rev-parse --show-toplevel 2>/dev/null); then
+    die "workspace root is not a Git repository: $workspace_root"
+  fi
+  if ! repo_root=$(canonical_directory "$repo_root_reported"); then
+    die "unable to resolve Git repository root: $repo_root_reported"
+  fi
 
-if ! project_root_reported=$(git -C "$workspace_root" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p'); then
-  die "unable to resolve Git repository root: $workspace_root"
-fi
-if [[ -z "$project_root_reported" ]]; then
-  die "unable to resolve Git repository root: $workspace_root"
-fi
-if ! project_root=$(canonical_directory "$project_root_reported"); then
-  die "unable to resolve Git repository root: $project_root_reported"
+  case "$devcontainer_dir/" in
+    "$repo_root"/*) ;;
+    *) die "initializer is not inside the repository $repo_root: $devcontainer_dir" ;;
+  esac
+
+  if ! git_common_dir_reported=$(git -C "$workspace_root" rev-parse --git-common-dir 2>/dev/null); then
+    die "unable to resolve Git common directory: $workspace_root"
+  fi
+  if [[ "$git_common_dir_reported" == /* ]]; then
+    git_common_dir_candidate=$git_common_dir_reported
+  else
+    git_common_dir_candidate=$workspace_root/$git_common_dir_reported
+  fi
+  if ! git_common_dir=$(canonical_directory "$git_common_dir_candidate"); then
+    die "unable to resolve Git common directory: $git_common_dir_candidate"
+  fi
+
+  if ! project_root_reported=$(git -C "$workspace_root" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p'); then
+    die "unable to resolve Git repository root: $workspace_root"
+  fi
+  if [[ -z "$project_root_reported" ]]; then
+    die "unable to resolve Git repository root: $workspace_root"
+  fi
+  if ! project_root=$(canonical_directory "$project_root_reported"); then
+    die "unable to resolve Git repository root: $project_root_reported"
+  fi
+  identity_source=$git_common_dir
 fi
 
 repo_basename=${project_root##*/}
@@ -120,8 +168,8 @@ project_slug=${project_slug:0:40}
 if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
   die 'neither sha256sum nor shasum is available to derive the project identity'
 fi
-if ! project_id=$(short_hash "$git_common_dir"); then
-  die 'unable to hash the canonical Git common directory'
+if ! project_id=$(short_hash "$identity_source"); then
+  die 'unable to hash the canonical project identity'
 fi
 computed_prefix=$project_slug-$project_id
 
@@ -196,8 +244,10 @@ write_file() {
     die "unable to install state file $destination"
   fi
 }
+# configure_git_identity <root> [<name>]: fills missing repository user.name and
+# user.email from the effective host config. <name> labels warnings.
 configure_git_identity() {
-  local root=$1 key value status worktree_value local_value label example
+  local root=$1 repository=${2-} key value status worktree_value local_value label example
   local worktree_config=false write_scope=--local
 
   if git -C "$root" config --bool --get extensions.worktreeConfig; then
@@ -231,8 +281,8 @@ configure_git_identity() {
         label=user.email
         example="'you@example.com'"
       fi
-      printf "initialize.sh: warning: host Git %s is unset or empty; configure it with: git config --global %s %s\n" \
-        "$label" "$label" "$example" >&2
+      printf "initialize.sh: warning: host Git %s is unset or empty%s; configure it with: git config --global %s %s\n" \
+        "$label" "${repository:+ for $repository}" "$label" "$example" >&2
       continue
     fi
 
@@ -269,9 +319,16 @@ configure_git_identity() {
 
 
 state_env=$devcontainer_dir/.env
-canonical_state=$git_common_dir/.agentic-bun-devcontainer-prefix
-read_valid_prefix "$canonical_state"
-canonical_prefix=$READ_PREFIX
+if [[ "$attach_mode" == workspace ]]; then
+  canonical_state=$root_canonical_state
+else
+  canonical_state=$git_common_dir/.agentic-bun-devcontainer-prefix
+fi
+canonical_prefix=
+if [[ -n "$canonical_state" ]]; then
+  read_valid_prefix "$canonical_state"
+  canonical_prefix=$READ_PREFIX
+fi
 read_valid_prefix "$state_env" COMPOSE_INSTANCE AGENT_STATE_PREFIX WORKSPACE_NAME HOST_PULSE_DIR
 if [[ -z "$READ_PREFIX" ]]; then
   # Legacy state may contain the obsolete HOST_PULSE_DIR field.
@@ -279,20 +336,32 @@ if [[ -z "$READ_PREFIX" ]]; then
 fi
 worktree_prefix=$READ_PREFIX
 
-if [[ -n "$canonical_prefix" && -n "$worktree_prefix" && "$canonical_prefix" != "$worktree_prefix" ]]; then
-  die "conflicting PROJECT_STATE_PREFIX values in $canonical_state and $state_env"
-fi
-
-if [[ -n "$canonical_prefix" ]]; then
-  SELECTED_PREFIX=$canonical_prefix
-elif [[ -n "$worktree_prefix" ]]; then
-  SELECTED_PREFIX=$worktree_prefix
+if [[ "$attach_mode" == workspace ]]; then
+  # The workspace's own .env wins; a wrapper repository's recorded prefix is
+  # only a fallback, and is never written: the workspace does not own it.
+  if [[ -n "$worktree_prefix" ]]; then
+    SELECTED_PREFIX=$worktree_prefix
+  elif [[ -n "$canonical_prefix" ]]; then
+    SELECTED_PREFIX=$canonical_prefix
+  else
+    SELECTED_PREFIX=$computed_prefix
+  fi
 else
-  SELECTED_PREFIX=$computed_prefix
-fi
+  if [[ -n "$canonical_prefix" && -n "$worktree_prefix" && "$canonical_prefix" != "$worktree_prefix" ]]; then
+    die "conflicting PROJECT_STATE_PREFIX values in $canonical_state and $state_env"
+  fi
 
-if [[ "$canonical_prefix" != "$SELECTED_PREFIX" ]]; then
-  write_file "$canonical_state" "PROJECT_STATE_PREFIX=$SELECTED_PREFIX"$'\n'
+  if [[ -n "$canonical_prefix" ]]; then
+    SELECTED_PREFIX=$canonical_prefix
+  elif [[ -n "$worktree_prefix" ]]; then
+    SELECTED_PREFIX=$worktree_prefix
+  else
+    SELECTED_PREFIX=$computed_prefix
+  fi
+
+  if [[ "$canonical_prefix" != "$SELECTED_PREFIX" ]]; then
+    write_file "$canonical_state" "PROJECT_STATE_PREFIX=$SELECTED_PREFIX"$'\n'
+  fi
 fi
 
 devcontainer_env=$devcontainer_dir/devcontainer.env
@@ -340,4 +409,18 @@ if [[ -n "$compose_name_source" ]]; then
   printf "initialize.sh: warning: COMPOSE_PROJECT_NAME is set (%s); the Dev Containers extension may use it instead of this worktree's own Compose project name\n" \
     "$compose_name_source" >&2
 fi
-configure_git_identity "$workspace_root"
+if [[ "$attach_mode" == workspace ]]; then
+  # Each immediate child repository on its own: no recursion, no symlinks.
+  # Same rules as has_child_repositories in libexec/adhd/common.sh.
+  for child in "$workspace_root"/* "$workspace_root"/.[!.]*; do
+    case "${child##*/}" in
+      .devcontainer|.git) continue ;;
+    esac
+    [[ -d "$child" && ! -L "$child" && -e "$child/.git" ]] || continue
+    if ! (configure_git_identity "$child" "${child##*/}"); then
+      printf 'initialize.sh: warning: skipped Git identity for %s\n' "${child##*/}" >&2
+    fi
+  done
+else
+  configure_git_identity "$workspace_root"
+fi
