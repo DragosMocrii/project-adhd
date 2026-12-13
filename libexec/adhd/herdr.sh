@@ -57,8 +57,9 @@ cmd_herdr() {
     command -v "$program" >/dev/null 2>&1 || die "$program is required on the host for adhd herdr"
   done
   root=$(require_attach_root "$dir")
+  [[ -e "$root/$ADHD_RUNTIME_REL" ]] || refuse_workspace_child "$root" herdr
   instance=$(marker_get "$root/$ADHD_RUNTIME_REL/.env" COMPOSE_INSTANCE) ||
-    die "$root has no Dev Container state$(workspace_parent_hint "$root"); attach it with adhd attach, then open it in the container"
+    die "$root has no Dev Container state; attach it with adhd attach, then open it in the container"
   workspace_name=$(marker_get "$root/$ADHD_RUNTIME_REL/.env" WORKSPACE_NAME) ||
     die "$root has no workspace name in Dev Container state; reopen the repository in its Dev Container to regenerate it"
   [[ -n "$workspace_name" ]] ||

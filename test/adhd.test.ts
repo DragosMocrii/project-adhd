@@ -1315,5 +1315,25 @@ test("refresh from inside a workspace child names the workspace root", async () 
 
     expect(result.exitCode).not.toBe(0);
     expect(result.stderr).toContain(`inside the workspace ${root}`);
+    expect(result.stderr).toContain(`run: adhd refresh ${root}`);
+    expect(result.stderr).not.toContain("adhd attach");
+
+    const detached = await adhd(checkout, ["detach"], join(root, "frontend"));
+    expect(detached.exitCode).not.toBe(0);
+    expect(detached.stderr).toContain(`run: adhd detach ${root}`);
+  });
+});
+
+test("only attach suggests --workspace for a non-Git directory", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { checkout } = await makeInstallation(parent);
+    const root = await makeWorkspace(parent, "plain", ["frontend"]);
+
+    for (const command of [["refresh"], ["detach"], ["devcontainer", "stop"]]) {
+      const result = await adhd(checkout, [...command, root], parent);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr).toContain("not a Git repository");
+      expect(result.stderr).not.toContain("--workspace");
+    }
   });
 });

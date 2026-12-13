@@ -173,6 +173,9 @@ cmd_attach() {
       # A workspace is found by its marker; no flag needed to re-attach.
       [[ "$mode" == tracked ]] || mode=workspace
     else
+      if [[ -d "$target" ]] && ! git -C "$target" rev-parse --git-dir >/dev/null 2>&1; then
+        die "not a Git repository: $target; to attach a folder of repositories, run: adhd attach $target --workspace"
+      fi
       root=$(require_worktree_root "$target")
     fi
   fi

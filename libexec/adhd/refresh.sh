@@ -66,7 +66,8 @@ cmd_refresh() {
   marker="$runtime/.adhd"
   refuse_symlinks "$root"
   if [[ ! -e "$runtime" ]]; then
-    die "project-adhd is not attached to $root$(workspace_parent_hint "$root"); run: adhd attach $target"
+    refuse_workspace_child "$root" refresh
+    die "project-adhd is not attached to $root; run: adhd attach $target"
   fi
   [[ -f "$marker" ]] ||
     die "$ADHD_RUNTIME_REL in $root was not created by adhd; refusing to refresh it"

@@ -386,7 +386,7 @@ const hookStubs: Record<string, string> = {
 
 // Copies post-create.sh and its lib/ into <parent>/ws/.devcontainer/project-adhd,
 // writes <hook> as post-create.local.sh when given, and runs post-create from $HOME.
-async function runWithHook(parent: string, hook?: string): Promise<{ result: CommandResult; home: string; workspace: string }> {
+async function runWithHook(parent: string, hook?: string, fromRuntime = false): Promise<{ result: CommandResult; home: string; workspace: string }> {
   const { home, stubBin } = await makeHome(parent);
   await writeStubs(stubBin, hookStubs);
   const workspace = join(parent, "ws");
@@ -397,7 +397,7 @@ async function runWithHook(parent: string, hook?: string): Promise<{ result: Com
     await copyFile(join(repoRoot, ".devcontainer", "project-adhd", "lib", file), join(runtime, "lib", file));
   }
   if (hook !== undefined) await writeFile(join(runtime, "post-create.local.sh"), hook);
-  const result = await run(["bash", join(runtime, "post-create.sh")], home, {
+  const result = await run(["bash", fromRuntime ? "post-create.sh" : join(runtime, "post-create.sh")], fromRuntime ? runtime : home, {
     HOME: home,
     HERDR_SSHD: "/bin/sh",
     CLAUDE_CONFIG_DIR: join(home, ".claude"),
@@ -432,5 +432,14 @@ test("skips the local hook when post-create.local.sh is absent", async () => {
 
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stdout).not.toContain("post-create.local.sh");
+  });
+});
+
+test("finds post-create.local.sh when post-create.sh is run from its own folder", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { result, home, workspace } = await runWithHook(parent, 'pwd > "$HOME/hook-ran"\n', true);
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(await readFile(join(home, "hook-ran"), "utf8")).toBe(`${workspace}\n`);
   });
 });

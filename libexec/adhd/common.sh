@@ -64,7 +64,7 @@ require_worktree_root() {
   [[ -d "$dir" ]] || die "not a directory: $dir"
   canonical=$(cd -P -- "$dir" && pwd -P) || die "unable to resolve: $dir"
   top=$(git -C "$canonical" rev-parse --show-toplevel 2>/dev/null) ||
-    die "not a Git repository: $dir; to attach a folder of repositories, run: adhd attach $dir --workspace"
+    die "not a Git repository: $dir"
   top=$(cd -P -- "$top" && pwd -P) || die "unable to resolve: $top"
   [[ "$top" == "$canonical" ]] ||
     die "not the root of a Git worktree: $dir (its worktree root is $top)"
@@ -100,13 +100,14 @@ require_attach_root() {
   require_worktree_root "$dir"
 }
 
-# workspace_parent_hint <root>: prints a hint naming the workspace when <root>
-# is a repository inside a workspace-mode attachment; prints nothing otherwise.
-workspace_parent_hint() {
-  local parent
+# refuse_workspace_child <root> <command>: dies, pointing at the workspace,
+# when <root> is a repository inside a workspace-mode attachment, so a command
+# run from a child is not mistaken for one on an unattached repository.
+refuse_workspace_child() {
+  local root=$1 command=$2 parent
 
-  parent=$(workspace_marker_root "$(dirname "$1")") || return 0
-  printf ' (this repository is inside the workspace %s; run the command from there)' "$parent"
+  parent=$(workspace_marker_root "$(dirname "$root")") || return 0
+  die "$root is a repository inside the workspace $parent, where project-adhd is attached; run: adhd $command $parent"
 }
 
 # has_child_repositories <root>: succeeds when an immediate child of <root>

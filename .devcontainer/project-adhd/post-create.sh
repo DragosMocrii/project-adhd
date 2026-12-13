@@ -409,11 +409,13 @@ configure_shared_state() {
 # run_local_hook: runs the user-owned post-create.local.sh next to this script,
 # from the workspace folder. adhd never ships, merges, or prunes that file.
 run_local_hook() {
-  local hook="$POST_CREATE_DIR/post-create.local.sh"
+  local runtime hook
 
+  runtime="$(cd "$POST_CREATE_DIR" && pwd)"
+  hook="$runtime/post-create.local.sh"
   [[ -f "$hook" ]] || return 0
   echo '==> Running post-create.local.sh'
-  (cd "$POST_CREATE_DIR/../.." && bash "$hook") || die "post-create.local.sh failed"
+  (cd "$runtime/../.." && bash "$hook") || die "post-create.local.sh failed"
 }
 
 main() {

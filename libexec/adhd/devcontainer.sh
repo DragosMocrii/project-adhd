@@ -65,8 +65,10 @@ cmd_devcontainer() {
   root=$(require_attach_root "$dir")
   refuse_symlinks "$root"
   config="$root/$ADHD_RUNTIME_REL/devcontainer.json"
-  [[ -f "$config" && -r "$config" ]] ||
-    die "no project-adhd Dev Container configuration in $root$(workspace_parent_hint "$root"); run adhd attach $root first"
+  if [[ ! -f "$config" || ! -r "$config" ]]; then
+    refuse_workspace_child "$root" "devcontainer $action"
+    die "no project-adhd Dev Container configuration in $root; run adhd attach $root first"
+  fi
   command -v docker >/dev/null 2>&1 ||
     die 'docker is required on the host for adhd devcontainer'
 
