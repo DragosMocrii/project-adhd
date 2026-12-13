@@ -64,11 +64,65 @@ require_worktree_root() {
   [[ -d "$dir" ]] || die "not a directory: $dir"
   canonical=$(cd -P -- "$dir" && pwd -P) || die "unable to resolve: $dir"
   top=$(git -C "$canonical" rev-parse --show-toplevel 2>/dev/null) ||
-    die "not a Git repository: $dir"
+    die "not a Git repository: $dir; to attach a folder of repositories, run: adhd attach $dir --workspace"
   top=$(cd -P -- "$top" && pwd -P) || die "unable to resolve: $top"
   [[ "$top" == "$canonical" ]] ||
     die "not the root of a Git worktree: $dir (its worktree root is $top)"
   printf '%s\n' "$canonical"
+}
+
+# canonical_dir <dir>: prints the canonical path of an existing directory.
+canonical_dir() {
+  local dir=$1
+
+  [[ -d "$dir" ]] || die "not a directory: $dir"
+  (cd -P -- "$dir" && pwd -P) || die "unable to resolve: $dir"
+}
+
+# workspace_marker_root <dir>: prints the canonical <dir> when it holds a
+# workspace-mode attachment; fails quietly otherwise.
+workspace_marker_root() {
+  local dir=$1 canonical
+
+  [[ -d "$dir" ]] || return 1
+  canonical=$(cd -P -- "$dir" 2>/dev/null && pwd -P) || return 1
+  [[ ! -L "$canonical/$ADHD_RUNTIME_REL" ]] || return 1
+  [[ "$(marker_get "$canonical/$ADHD_RUNTIME_REL/.adhd" mode 2>/dev/null)" == workspace ]] || return 1
+  printf '%s\n' "$canonical"
+}
+
+# require_attach_root <dir>: prints the root of an attachment: a workspace root
+# when <dir> holds a workspace-mode marker, else the Git worktree root <dir>.
+require_attach_root() {
+  local dir=$1
+
+  workspace_marker_root "$dir" && return 0
+  require_worktree_root "$dir"
+}
+
+# has_child_repositories <root>: succeeds when an immediate child of <root>
+# that is a directory, not a symlink, holds a .git directory or file.
+# initialize.sh repeats these rules; keep them in step.
+has_child_repositories() {
+  local root=$1 child
+
+  for child in "$root"/* "$root"/.[!.]*; do
+    case "${child##*/}" in
+      .devcontainer|.git) continue ;;
+    esac
+    [[ -d "$child" && ! -L "$child" ]] || continue
+    [[ -e "$child/.git" ]] && return 0
+  done
+  return 1
+}
+
+# is_worktree_root <dir>: succeeds when <dir> is exactly a Git worktree root.
+is_worktree_root() {
+  local dir=$1 top
+
+  top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || return 1
+  top=$(cd -P -- "$top" 2>/dev/null && pwd -P) || return 1
+  [[ "$top" == "$dir" ]]
 }
 
 # refuse_symlinks <root>: dies when .devcontainer, the runtime folder, or
@@ -355,6 +409,11 @@ write_ignore_rules() {
     tracked)
       printf '%s' "$ADHD_TRACKED_GITIGNORE" > "$runtime/.gitignore"
       write_block "$root/.gitignore"
+      ;;
+    workspace)
+      # No repository at the root to configure; hide ADHD's files from any
+      # that happens to be there (a wrapper being migrated).
+      printf '*\n' > "$runtime/.gitignore"
       ;;
     *)
       die "unknown attach mode: $mode"

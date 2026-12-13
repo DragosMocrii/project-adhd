@@ -1076,3 +1076,111 @@ test("usage lists version, update --ref, and refresh", async () => {
     expect(result.stdout).toContain("  herdr [dir] [-- <herdr arguments>]\n");
   });
 });
+
+// Workspace mode: a plain directory holding independent repositories.
+
+async function makeWorkspace(parent: string, name: string, children: string[] = []): Promise<string> {
+  const root = join(parent, name);
+  await mkdir(root, { recursive: true });
+  for (const child of children) await makeRepo(join(root, child));
+  return root;
+}
+
+test("attach --workspace attaches an empty non-Git directory with a workspace marker", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { checkout } = await makeInstallation(parent);
+    const root = await makeWorkspace(parent, "my work space");
+
+    const result = await adhd(checkout, ["attach", root, "--workspace", "--agents", "claude"], parent);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain(`Attached project-adhd to ${root} (workspace)`);
+    for (const file of await manifest(checkout)) {
+      expect(existsSync(join(root, RUNTIME, file))).toBe(true);
+    }
+    expect(await readFile(join(root, RUNTIME, ".gitignore"), "utf8")).toBe("*\n");
+    expect(await readFile(join(root, RUNTIME, ".adhd"), "utf8")).toStartWith("mode=workspace\nsource=");
+    expect(await readFile(join(root, RUNTIME, "devcontainer.env"), "utf8")).toMatch(/^AGENT_TOOLS=claude$/m);
+    expect(existsSync(join(root, ".git"))).toBe(false);
+  });
+});
+
+test("attach --workspace leaves child repositories untouched", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { checkout } = await makeInstallation(parent);
+    const root = await makeWorkspace(parent, "product", ["frontend", "backend"]);
+    await writeFile(join(root, "frontend", "wip.txt"), "wip\n");
+    const before: Record<string, string> = {};
+    for (const child of ["frontend", "backend"]) {
+      before[child] = (await status(join(root, child))) +
+        (await readFile(join(root, child, ".git/info/exclude"), "utf8"));
+    }
+
+    const result = await adhd(checkout, ["attach", root, "--workspace", "--agents", "claude"], parent);
+
+    expect(result.exitCode).toBe(0);
+    for (const child of ["frontend", "backend"]) {
+      expect((await status(join(root, child))) +
+        (await readFile(join(root, child, ".git/info/exclude"), "utf8"))).toBe(before[child]);
+    }
+  });
+});
+
+test("rerunning attach on a workspace needs no flag", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { checkout } = await makeInstallation(parent);
+    const root = await makeWorkspace(parent, "product", ["frontend"]);
+    expect((await adhd(checkout, ["attach", root, "--workspace", "--agents", "claude"], parent)).exitCode).toBe(0);
+
+    const again = await adhd(checkout, ["attach", "."], root);
+
+    expect(again.exitCode).toBe(0);
+    expect(await readFile(join(root, RUNTIME, ".adhd"), "utf8")).toStartWith("mode=workspace\n");
+  });
+});
+
+test("attach --workspace rejects --track, non-directories, and owner/repo", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { checkout } = await makeInstallation(parent);
+    const root = await makeWorkspace(parent, "product");
+
+    const both = await adhd(checkout, ["attach", root, "--workspace", "--track"], parent);
+    expect(both.exitCode).not.toBe(0);
+    expect(both.stderr).toContain("--workspace and --track cannot be combined");
+
+    for (const target of [join(parent, "missing"), "owner/repo"]) {
+      const result = await adhd(checkout, ["attach", target, "--workspace"], parent);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr).toContain("--workspace needs an existing directory");
+    }
+    expect(existsSync(join(parent, "repo"))).toBe(false);
+    expect(existsSync(join(root, RUNTIME))).toBe(false);
+  });
+});
+
+test("attach without --workspace on a non-Git directory suggests --workspace", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { checkout } = await makeInstallation(parent);
+    const root = await makeWorkspace(parent, "product", ["frontend"]);
+
+    const result = await adhd(checkout, ["attach", root], parent);
+
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain("not a Git repository");
+    expect(result.stderr).toContain(`adhd attach ${root} --workspace`);
+    expect(existsSync(join(root, RUNTIME))).toBe(false);
+  });
+});
+
+test("attach --track on a workspace attachment is refused", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { checkout } = await makeInstallation(parent);
+    const root = await makeWorkspace(parent, "product", ["frontend"]);
+    expect((await adhd(checkout, ["attach", root, "--workspace", "--agents", "claude"], parent)).exitCode).toBe(0);
+
+    const result = await adhd(checkout, ["attach", root, "--track"], parent);
+
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain("was attached workspace; run adhd detach first to attach it tracked");
+  });
+});

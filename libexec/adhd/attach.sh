@@ -5,10 +5,14 @@
 
 attach_usage() {
   cat <<'EOF'
-usage: adhd attach <dir | owner/repo | url> [--agents <list>] [--track]
+usage: adhd attach <dir | owner/repo | url> [--agents <list>] [--track | --workspace]
 
 Copies the project-adhd Dev Container into <dir>/.devcontainer/project-adhd/.
 By default it is hidden from git; --track makes it part of the repository.
+--workspace attaches a folder of independent repositories instead: <dir> need
+not be a Git repository, and one container serves every repository in it.
+Later commands detect the workspace without the flag; --workspace on an
+existing attachment converts it in place, keeping its container and volumes.
 owner/repo and GitHub URLs are cloned with gh first. To bring in a newer
 project-adhd later, run: adhd refresh <dir>
 EOF
@@ -113,7 +117,7 @@ attach_cleanup() {
 }
 
 cmd_attach() {
-  local target='' agents='' agents_given=0 mode=untracked root runtime marker recorded tracked_files version previous
+  local target='' agents='' agents_given=0 mode=untracked workspace=0 root runtime marker recorded tracked_files version previous
 
   while (( $# > 0 )); do
     case "$1" in
@@ -130,6 +134,10 @@ cmd_attach() {
         ;;
       --track)
         mode=tracked
+        shift
+        ;;
+      --workspace)
+        workspace=1
         shift
         ;;
       -h|--help)
@@ -154,8 +162,20 @@ cmd_attach() {
     validate_agents "$agents"
   fi
 
-  target=$(resolve_attach_target "$target")
-  root=$(require_worktree_root "$target")
+  if (( workspace )); then
+    [[ "$mode" != tracked ]] || die '--workspace and --track cannot be combined'
+    [[ -d "$target" ]] || die "--workspace needs an existing directory: $target"
+    mode=workspace
+    root=$(canonical_dir "$target")
+  else
+    target=$(resolve_attach_target "$target")
+    if root=$(workspace_marker_root "$target"); then
+      # A workspace is found by its marker; no flag needed to re-attach.
+      [[ "$mode" == tracked ]] || mode=workspace
+    else
+      root=$(require_worktree_root "$target")
+    fi
+  fi
   runtime="$root/$ADHD_RUNTIME_REL"
   marker="$runtime/.adhd"
   refuse_symlinks "$root"
@@ -174,6 +194,12 @@ cmd_attach() {
     tracked_files=$(git -C "$root" ls-files -- "$ADHD_RUNTIME_REL")
     [[ -z "$tracked_files" ]] ||
       die "git already tracks files in $ADHD_RUNTIME_REL; use --track"
+  fi
+
+  if [[ "$mode" == workspace && ! -e "$runtime" ]] && is_worktree_root "$root"; then
+    note "$root is itself a Git repository; adhd will not manage its ignore rules in workspace mode"
+    has_child_repositories "$root" ||
+      warn "no child repositories found in $root; --workspace is for a folder of repositories"
   fi
 
   version=$(adhd_version)
