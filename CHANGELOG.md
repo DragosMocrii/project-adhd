@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.1.13](https://github.com/DragosMocrii/project-adhd/compare/v0.1.12...v0.1.13) (2026-12-13)
+
+
+### Features
+
+* **attach:** add --workspace for a folder of independent repositories ([299577a](https://github.com/DragosMocrii/project-adhd/commit/299577a6557e1bf6da5f2772201c0360b41f69f7))
+* **attach:** convert an existing attachment to workspace mode in place ([7c8ab24](https://github.com/DragosMocrii/project-adhd/commit/7c8ab2406255afb484e1f2060564e2408c5789f5))
+* **initialize:** name volumes and fill Git identity per repository in workspace mode ([1fd4a37](https://github.com/DragosMocrii/project-adhd/commit/1fd4a37a860cad1ec9dc567049a9c52f3df69d46))
+* **post-create:** run a user-owned post-create.local.sh after setup ([b117481](https://github.com/DragosMocrii/project-adhd/commit/b11748105ae43869921494b64081df239ffbdfad))
+* support workspace roots in detach, refresh, devcontainer and herdr ([99dc1de](https://github.com/DragosMocrii/project-adhd/commit/99dc1de5549e0c22d20a5bb23147e67bf781cca8))
+
+
+### Bug Fixes
+
+* point commands run from a workspace child at the workspace, and find the local hook from any folder ([c7f26d9](https://github.com/DragosMocrii/project-adhd/commit/c7f26d9c32f23d168e0f6fc9c56a009eef1e6688))
+
 ## [0.1.12](https://github.com/DragosMocrii/project-adhd/compare/v0.1.11...v0.1.12) (2026-11-07)
 
 
