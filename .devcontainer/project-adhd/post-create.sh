@@ -406,6 +406,16 @@ configure_shared_state() {
   install_archify
 }
 
+# run_local_hook: runs the user-owned post-create.local.sh next to this script,
+# from the workspace folder. adhd never ships, merges, or prunes that file.
+run_local_hook() {
+  local hook="$POST_CREATE_DIR/post-create.local.sh"
+
+  [[ -f "$hook" ]] || return 0
+  echo '==> Running post-create.local.sh'
+  (cd "$POST_CREATE_DIR/../.." && bash "$hook") || die "post-create.local.sh failed"
+}
+
 main() {
   agent_tools_init
   printf '==> Selected agent tools: %s\n' "$(agent_tools_summary)"
@@ -414,6 +424,7 @@ main() {
   configure_github_auth
   install_tools
   with_shared_state_lock configure_shared_state
+  run_local_hook
   echo '==> Post-create complete'
 }
 

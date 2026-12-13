@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { chmod, readFile, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type CommandResult,
@@ -366,5 +366,71 @@ test("fails with the lock path when the shared-state lock is not released in tim
     } finally {
       holder.kill();
     }
+  });
+});
+
+// post-create.local.sh: a user-owned hook next to post-create.sh.
+
+const hookStubs: Record<string, string> = {
+  curl: "#!/bin/sh\nprintf ':'\n",
+  bun: "#!/bin/sh\nexit 0\n",
+  bunx: "#!/bin/sh\nmkdir -p \"$HOME/.agents/skills/archify\"\nprintf 'archify\\n' > \"$HOME/.agents/skills/archify/SKILL.md\"\n",
+  gh: "#!/bin/sh\nif [ \"$1\" = auth ] && [ \"$2\" = status ]; then exit 1; fi\nexit 0\n",
+  claude: "#!/bin/sh\nif [ \"$1\" = auth ] && [ \"$2\" = status ]; then exit 1; fi\nexit 0\n",
+  codex: "#!/bin/sh\nif [ \"$1\" = login ] && [ \"$2\" = status ]; then exit 1; fi\nexit 0\n",
+  rtk: "#!/bin/sh\nexit 0\n",
+  omp: "#!/bin/sh\nexit 0\n",
+  agy: "#!/bin/sh\nexit 0\n",
+  herdr: "#!/bin/sh\nexit 0\n",
+};
+
+// Copies post-create.sh and its lib/ into <parent>/ws/.devcontainer/project-adhd,
+// writes <hook> as post-create.local.sh when given, and runs post-create from $HOME.
+async function runWithHook(parent: string, hook?: string): Promise<{ result: CommandResult; home: string; workspace: string }> {
+  const { home, stubBin } = await makeHome(parent);
+  await writeStubs(stubBin, hookStubs);
+  const workspace = join(parent, "ws");
+  const runtime = join(workspace, ".devcontainer", "project-adhd");
+  await mkdir(join(runtime, "lib"), { recursive: true });
+  await copyFile(postCreatePath, join(runtime, "post-create.sh"));
+  for (const file of await readdir(join(repoRoot, ".devcontainer", "project-adhd", "lib"))) {
+    await copyFile(join(repoRoot, ".devcontainer", "project-adhd", "lib", file), join(runtime, "lib", file));
+  }
+  if (hook !== undefined) await writeFile(join(runtime, "post-create.local.sh"), hook);
+  const result = await run(["bash", join(runtime, "post-create.sh")], home, {
+    HOME: home,
+    HERDR_SSHD: "/bin/sh",
+    CLAUDE_CONFIG_DIR: join(home, ".claude"),
+  });
+  return { result, home, workspace };
+}
+
+test("runs post-create.local.sh from the workspace folder when present", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { result, home, workspace } = await runWithHook(parent, 'pwd > "$HOME/hook-ran"\n');
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(await readFile(join(home, "hook-ran"), "utf8")).toBe(`${workspace}\n`);
+    const hookAt = result.stdout.indexOf("==> Running post-create.local.sh");
+    expect(hookAt).toBeGreaterThan(-1);
+    expect(hookAt).toBeLessThan(result.stdout.indexOf("==> Post-create complete"));
+  });
+});
+
+test("fails post-create when post-create.local.sh fails", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { result } = await runWithHook(parent, "exit 7\n");
+
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stdout).not.toContain("==> Post-create complete");
+  });
+});
+
+test("skips the local hook when post-create.local.sh is absent", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { result } = await runWithHook(parent);
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).not.toContain("post-create.local.sh");
   });
 });
