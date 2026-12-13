@@ -1184,3 +1184,74 @@ test("attach --track on a workspace attachment is refused", async () => {
     expect(result.stderr).toContain("was attached workspace; run adhd detach first to attach it tracked");
   });
 });
+
+async function makeWrapper(parent: string, track: boolean): Promise<{ checkout: string; root: string }> {
+  const { checkout } = await makeInstallation(parent);
+  const root = join(parent, "wrapper");
+  await makeRepo(root, { ".gitignore": "/frontend/\n/backend/\n" });
+  for (const child of ["frontend", "backend"]) await makeRepo(join(root, child));
+  const args = ["attach", root, "--agents", "codex", ...(track ? ["--track"] : [])];
+  const attachedResult = await adhd(checkout, args, parent);
+  if (attachedResult.exitCode !== 0) throw new Error(attachedResult.stderr);
+  await writeFile(
+    join(root, RUNTIME, ".env"),
+    "PROJECT_STATE_PREFIX=wrapper-0123abcd\nCOMPOSE_INSTANCE=wrapper-0123abcd-89abcdef\nAGENT_STATE_PREFIX=project-adhd-shared\nWORKSPACE_NAME=wrapper\n",
+  );
+  const envFile = join(root, RUNTIME, "devcontainer.env");
+  await writeFile(envFile, (await readFile(envFile, "utf8")).replace(/^CONTEXT7_API_KEY=.*$/m, "CONTEXT7_API_KEY=k"));
+  await writeFile(join(root, RUNTIME, "post-create.local.sh"), "echo custom\n");
+  if (track) await commitFiles(root, {}, "chore: attach");
+  return { checkout, root };
+}
+
+async function snapshot(root: string, files: string[]): Promise<string[]> {
+  return Promise.all(files.map((file) => readFile(join(root, RUNTIME, file), "utf8")));
+}
+
+test("attach --workspace converts an untracked wrapper attachment in place", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { checkout, root } = await makeWrapper(parent, false);
+    const kept = [".env", "devcontainer.env", "post-create.local.sh"];
+    const before = await snapshot(root, kept);
+    const gitStatus = await status(root);
+
+    const result = await adhd(checkout, ["attach", root, "--workspace"], parent);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("Converted");
+    expect(await readFile(join(root, RUNTIME, ".adhd"), "utf8")).toStartWith("mode=workspace\n");
+    expect(await snapshot(root, kept)).toEqual(before);
+    expect(await status(root)).toBe(gitStatus);
+    expect(await readFile(join(root, ".git/info/exclude"), "utf8")).toEndWith(BLOCK);
+    expect(existsSync(join(root, ".git"))).toBe(true);
+  });
+});
+
+test("attach --workspace converts a tracked attachment without changing the root .gitignore", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { checkout, root } = await makeWrapper(parent, true);
+    const rootIgnore = await readFile(join(root, ".gitignore"), "utf8");
+    const kept = [".env", "devcontainer.env", "post-create.local.sh"];
+    const before = await snapshot(root, kept);
+
+    const result = await adhd(checkout, ["attach", root, "--workspace"], parent);
+
+    expect(result.exitCode).toBe(0);
+    expect(await readFile(join(root, ".gitignore"), "utf8")).toBe(rootIgnore);
+    expect(await snapshot(root, kept)).toEqual(before);
+    const changes = (await status(root)).split("\n").filter(Boolean).sort();
+    expect(changes).toEqual([` M ${RUNTIME}/.adhd`, ` M ${RUNTIME}/.gitignore`]);
+  });
+});
+
+test("attach --workspace refuses to convert a single repository with no child repositories", async () => {
+  await withTemporaryParent(async (parent) => {
+    const { checkout, root } = await attached(parent, "single");
+
+    const result = await adhd(checkout, ["attach", root, "--workspace"], parent);
+
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain("looks like a single repository (no child repositories found); --workspace is for a folder of repositories");
+    expect(await readFile(join(root, RUNTIME, ".adhd"), "utf8")).toStartWith("mode=untracked\n");
+  });
+});

@@ -117,7 +117,7 @@ attach_cleanup() {
 }
 
 cmd_attach() {
-  local target='' agents='' agents_given=0 mode=untracked workspace=0 root runtime marker recorded tracked_files version previous
+  local target='' agents='' agents_given=0 mode=untracked workspace=0 converted='' root runtime marker recorded tracked_files version previous
 
   while (( $# > 0 )); do
     case "$1" in
@@ -187,8 +187,16 @@ cmd_attach() {
     [[ -f "$marker" ]] ||
       die "$ADHD_RUNTIME_REL already exists in $root and was not created by adhd"
     recorded=$(marker_get "$marker" mode) || die "unreadable marker: $marker"
-    [[ "$recorded" == "$mode" ]] ||
+    if [[ "$mode" == workspace && ( "$recorded" == untracked || "$recorded" == tracked ) ]]; then
+      # Converting in place keeps .env (the volume prefix), devcontainer.env,
+      # and post-create.local.sh, so the container and volumes stay the same.
+      if is_worktree_root "$root" && ! has_child_repositories "$root"; then
+        die "$root looks like a single repository (no child repositories found); --workspace is for a folder of repositories"
+      fi
+      converted=$recorded
+    elif [[ "$recorded" != "$mode" ]]; then
       die "$ADHD_RUNTIME_REL was attached $recorded; run adhd detach first to attach it $mode"
+    fi
   fi
   if [[ "$mode" == untracked ]]; then
     tracked_files=$(git -C "$root" ls-files -- "$ADHD_RUNTIME_REL")
@@ -222,6 +230,12 @@ cmd_attach() {
   trap - EXIT
   if [[ -n "$previous" && "$previous" != "$version" ]]; then
     note "Refreshed the runtime: $previous → $version"
+  fi
+  if [[ -n "$converted" ]]; then
+    note "Converted $root to workspace mode (was $converted); its container and volumes are kept"
+    if is_worktree_root "$root"; then
+      printf 'The repository at the root was left as is; removing its .git is up to you.\n'
+    fi
   fi
   print_next_steps "$root" "$mode"
 }
